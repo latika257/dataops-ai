@@ -6,6 +6,7 @@ import json
 from fastmcp import Client
 from meko_client import create_meko_transport
 
+
 st.set_page_config(
     page_title="DataOps AI",
     page_icon="🤖",
@@ -13,7 +14,12 @@ st.set_page_config(
 )
 
 
+# --------------------------------------------------
+# 1. Read Meko responses
+# --------------------------------------------------
+
 async def get_text_response(result):
+
     if result.is_error:
         raise RuntimeError("Meko returned an error")
 
@@ -30,7 +36,12 @@ async def get_text_response(result):
     return None
 
 
+# --------------------------------------------------
+# 2. Search previous incidents in Meko
+# --------------------------------------------------
+
 async def search_meko_incident(error_message):
+
     transport = create_meko_transport()
 
     async with Client(transport) as client:
@@ -46,6 +57,7 @@ async def search_meko_incident(error_message):
         conversation_data = await get_text_response(
             conversation_result
         )
+
         conversation_id = conversation_data["id"]
 
         datapack_result = await client.call_tool(
@@ -94,35 +106,73 @@ async def search_meko_incident(error_message):
             }
         )
 
-        return await get_text_response(search_result)
+        search_data = await get_text_response(search_result)
 
+        return search_data, conversation_id, datapack_id
+
+
+# --------------------------------------------------
+# 3. Extract previously verified learning
+# --------------------------------------------------
+
+def get_verified_memory(data):
+
+    retrieved = data.get("results", {})
+    memory_items = retrieved.get("memory", [])
+
+    for item in memory_items:
+
+        memory_text = item.get("memory", "")
+
+        if "Verified learning:" in memory_text:
+            return memory_text
+
+    return ""
+
+
+def extract_section(memory_text, marker):
+
+    if marker not in memory_text:
+        return ""
+
+    value = memory_text.split(marker, 1)[1]
+
+    next_markers = [
+        "Root cause:",
+        "Resolution:",
+        "Validation:"
+    ]
+
+    for next_marker in next_markers:
+
+        if next_marker != marker and next_marker in value:
+            value = value.split(next_marker, 1)[0]
+
+    return value.strip().rstrip(".")
+
+
+# --------------------------------------------------
+# 4. Display previous incident report
+# --------------------------------------------------
 
 def show_incident_report(data, error_message):
 
-    # Meko returns the retrieved information inside "results"
     retrieved = data.get("results", {})
 
     knowledge_items = retrieved.get("knowledge_base", [])
     memory_items = retrieved.get("memory", [])
 
-    st.success("Previous incident information found!")
+    st.success("Incident search completed!")
 
     st.markdown("## 📋 Incident Report")
     st.markdown(f"**Error:** `{error_message}`")
 
-    # Find the previously verified learning memory
-    verified_memory = next(
-        (
-            item.get("memory", "")
-            for item in memory_items
-            if "Verified learning:" in item.get("memory", "")
-        ),
-        ""
-    )
+    verified_memory = get_verified_memory(data)
 
     if verified_memory:
+
         st.markdown("### 🧠 Previously Verified Learning")
-        st.info("This information was retrieved from saved Meko memory.")
+        st.info("Retrieved from saved Meko memory.")
 
         sections = [
             ("Root Cause", "Root cause:"),
@@ -131,44 +181,37 @@ def show_incident_report(data, error_message):
         ]
 
         for heading, marker in sections:
-            if marker in verified_memory:
-                value = verified_memory.split(marker, 1)[1]
 
-                # Stop at the next section, if present
-                next_markers = [
-                    "Root cause:",
-                    "Resolution:",
-                    "Validation:"
-                ]
+            value = extract_section(verified_memory, marker)
 
-                for next_marker in next_markers:
-                    if next_marker != marker and next_marker in value:
-                        value = value.split(next_marker, 1)[0]
-
+            if value:
                 st.markdown(f"#### {heading}")
-                st.write(value.strip().rstrip("."))
+                st.write(value)
 
     else:
+
         st.warning(
             "No specifically labelled verified-learning memory "
-            "was found for this search."
+            "was found for this incident."
         )
 
-    # Display evidence from the uploaded knowledge document
-    st.markdown("---")
+    st.divider()
+
     st.markdown("### 📚 Knowledge Base Evidence")
 
     if knowledge_items:
+
         for index, item in enumerate(knowledge_items, start=1):
-            chunk = item.get("chunk_text", "")
+
             st.markdown(f"**Document excerpt {index}**")
-            st.write(chunk)
+            st.write(item.get("chunk_text", ""))
 
     else:
+
         st.info("No knowledge-base excerpts were returned.")
 
-    # Show how many results came from each source
-    st.markdown("---")
+    st.divider()
+
     st.markdown("### 🔎 Retrieval Summary")
 
     col1, col2 = st.columns(2)
@@ -180,7 +223,39 @@ def show_incident_report(data, error_message):
         st.metric("Memory Results", len(memory_items))
 
 
+# --------------------------------------------------
+# 5. Save engineer-approved learning in Meko
+# --------------------------------------------------
+
+async def save_verified_learning(
+    learning_text,
+    conversation_id,
+    datapack_id
+):
+
+    transport = create_meko_transport()
+
+    async with Client(transport) as client:
+
+        result = await client.call_tool(
+            "memory_add",
+            {
+                "text": learning_text,
+                "conversation_id": conversation_id,
+                "agent_id": "dataops_ai",
+                "datapack_id": datapack_id
+            }
+        )
+
+        return await get_text_response(result)
+
+
+# --------------------------------------------------
+# 6. Streamlit application
+# --------------------------------------------------
+
 st.title("🤖 DataOps AI")
+
 st.subheader("Pipeline Incident Memory Assistant")
 
 st.write(
@@ -201,31 +276,181 @@ error_message = st.text_area(
     height=100
 )
 
+
+# Initialize session state
+
+if "incident_data" not in st.session_state:
+    st.session_state.incident_data = None
+
+if "conversation_id" not in st.session_state:
+    st.session_state.conversation_id = None
+
+if "datapack_id" not in st.session_state:
+    st.session_state.datapack_id = None
+
+if "saved" not in st.session_state:
+    st.session_state.saved = False
+
+
+# Search button
+
 if st.button("Search Previous Incidents", type="primary"):
 
     if not error_message.strip():
+
         st.error("Please enter a pipeline error.")
 
     else:
+
         try:
+
             with st.spinner("Searching Meko memory..."):
-                result = asyncio.run(
+
+                result, conversation_id, datapack_id = asyncio.run(
                     search_meko_incident(error_message.strip())
                 )
 
-            if isinstance(result, dict):
-                show_incident_report(
-                    result,
-                    error_message.strip()
-                )
-            else:
-                st.error("Meko returned an unexpected response format.")
-                st.write(result)
+            st.session_state.incident_data = result
+            st.session_state.conversation_id = conversation_id
+            st.session_state.datapack_id = datapack_id
+            st.session_state.error_message = error_message.strip()
+            st.session_state.saved = False
+
+            st.success("Search completed successfully!")
 
         except Exception as error:
+
             st.error("Unable to retrieve incident details.")
             st.code(str(error))
 
+
+# Display retrieved incident
+
+if st.session_state.incident_data is not None:
+
+    data = st.session_state.incident_data
+    current_error = st.session_state.error_message
+
+    show_incident_report(data, current_error)
+
+    st.divider()
+
+    # Engineer approval section
+
+    st.markdown("## 🧑‍💻 Engineer Verification")
+
+    st.write(
+        "Review the incident and enter the resolution "
+        "you have investigated and verified."
+    )
+
+    previous_memory = get_verified_memory(data)
+
+    default_root_cause = extract_section(
+        previous_memory,
+        "Root cause:"
+    )
+
+    default_resolution = extract_section(
+        previous_memory,
+        "Resolution:"
+    )
+
+    default_validation = extract_section(
+        previous_memory,
+        "Validation:"
+    )
+
+    with st.form("verified_learning_form"):
+
+        root_cause = st.text_area(
+            "Verified Root Cause",
+            value=default_root_cause,
+            placeholder="Enter the confirmed root cause..."
+        )
+
+        resolution = st.text_area(
+            "Verified Resolution",
+            value=default_resolution,
+            placeholder="Enter the fix that was successfully tested..."
+        )
+
+        validation = st.text_area(
+            "Validation Steps",
+            value=default_validation,
+            placeholder="Enter how you confirmed the fix worked..."
+        )
+
+        approved = st.checkbox(
+            "I have reviewed and verified this resolution."
+        )
+
+        save_button = st.form_submit_button(
+            "Approve & Save Verified Learning",
+            type="primary"
+        )
+
+    if save_button:
+
+        if not root_cause.strip():
+            st.error("Please enter the verified root cause.")
+
+        elif not resolution.strip():
+            st.error("Please enter the verified resolution.")
+
+        elif not validation.strip():
+            st.error("Please enter the validation steps.")
+
+        elif not approved:
+            st.warning(
+                "Please confirm that the resolution has been verified."
+            )
+
+        else:
+
+            learning_text = (
+                f"Verified learning:\n"
+                f"Incident: {current_error}\n"
+                f"Root cause: {root_cause.strip()}\n"
+                f"Resolution: {resolution.strip()}\n"
+                f"Validation: {validation.strip()}"
+            )
+
+            try:
+
+                with st.spinner("Saving verified learning in Meko..."):
+
+                    save_result = asyncio.run(
+                        save_verified_learning(
+                            learning_text,
+                            st.session_state.conversation_id,
+                            st.session_state.datapack_id
+                        )
+                    )
+
+                st.session_state.saved = True
+
+                st.success(
+                    "Verified learning successfully saved in Meko!"
+                )
+
+                st.markdown("### Saved Learning")
+                st.write(learning_text)
+
+            except Exception as error:
+
+                st.error("Unable to save verified learning.")
+                st.code(str(error))
+
+    if st.session_state.saved:
+
+        st.success(
+            "This incident's verified learning has been saved."
+        )
+
+
 st.divider()
 
-st.caption("DataOps AI | Powered by Python, Streamlit and Meko")
+st.caption(
+    "DataOps AI | Powered by Python, Streamlit and Meko"
+)
