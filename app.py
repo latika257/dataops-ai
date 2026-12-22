@@ -115,17 +115,73 @@ async def search_meko_incident(error_message):
 # 3. Extract previously verified learning
 # --------------------------------------------------
 
-def get_verified_memory(data):
+
+def classify_incident(text):
+    text = text.lower()
+
+    if any(word in text for word in [
+        "delta_merge",
+        "multiple_source_row_matching_target_row",
+        "delta merge",
+        "merge error"
+    ]):
+        return "delta_merge"
+
+    if any(word in text for word in [
+        "sql server",
+        "connection timeout",
+        "connection timed out",
+        "shir",
+        "source connectivity"
+    ]):
+        return "sql_connectivity"
+
+    if any(word in text for word in [
+        "authentication",
+        "unauthorized",
+        "access denied",
+        "permission denied",
+        "401",
+        "403"
+    ]):
+        return "authentication"
+
+    return "unknown"
+
+
+def get_verified_memory(data, current_error):
 
     retrieved = data.get("results", {})
     memory_items = retrieved.get("memory", [])
+
+    current_type = classify_incident(current_error)
 
     for item in memory_items:
 
         memory_text = item.get("memory", "")
 
-        if "Verified learning:" in memory_text:
-            return memory_text
+        if "Verified learning:" not in memory_text:
+            continue
+
+        # Extract the original incident from the saved memory
+        incident_line = ""
+
+        for line in memory_text.splitlines():
+            if line.lower().startswith("incident:"):
+                incident_line = line.split(":", 1)[1].strip()
+                break
+
+        if not incident_line:
+            continue
+
+        memory_type = classify_incident(incident_line)
+
+        # Reject memories from a different incident category
+        if current_type != "unknown":
+            if memory_type != current_type:
+                continue
+
+        return memory_text
 
     return ""
 
@@ -167,7 +223,7 @@ def show_incident_report(data, error_message):
     st.markdown("## 📋 Incident Report")
     st.markdown(f"**Error:** `{error_message}`")
 
-    verified_memory = get_verified_memory(data)
+    verified_memory = get_verified_memory(data, error_message)
 
     if verified_memory:
 
@@ -344,7 +400,7 @@ if st.session_state.incident_data is not None:
         "you have investigated and verified."
     )
 
-    previous_memory = get_verified_memory(data)
+    previous_memory = get_verified_memory(data, current_error)
 
     default_root_cause = extract_section(
         previous_memory,
