@@ -106,15 +106,6 @@ Proposed resolution:
 - Post-execution validation: Implemented.
 - Session-based execution history: Implemented.
 
-## 🚧 Future Roadmap
-
-- Integrate Azure OpenAI for advanced root-cause analysis.
-- Replace Meko with an Azure AI Search-based knowledge retrieval option.
-- Implement multi-agent investigation and remediation workflows.
-- Integrate real Azure Data Factory and Databricks APIs.
-- Add automated monitoring and failure detection.
-- Introduce secure execution policies, audit logging and recovery mechanisms.
-
 ## ⚠️ Implementation Note
 
 The current version is a working prototype. Databricks remediation is demonstrated using a local Python/Pandas simulation, not a live Azure Databricks workspace. Real Azure integration is planned.
